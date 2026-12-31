@@ -1,5 +1,10 @@
 # themechanger
 
+> [!WARNING]
+> **This project is vibecoded.** The code, tests and docs were written largely by AI
+> (Claude Code) from prompts, not by hand. It rewrites theme and config files in your home
+> directory: it makes a backup first, but review the code and keep your own backups.
+
 A fast, system-wide color palette changer with a TUI and a CLI. It generates a palette
 (Material You / monet, custom, or random) and recolors your **existing** themes with it,
 keeping their layout.
