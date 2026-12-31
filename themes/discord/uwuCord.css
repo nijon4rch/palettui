@@ -1,0 +1,154 @@
+/**
+ * @name uwuCord
+ * @version 3.0.7
+ * @description A theme based on Google's Material Design, Material-Discord and pink color palette
+ * @author CapnKitten
+ *
+ * @website http://github.com/CapnKitten
+ * @donate https://paypal.me/capnkitten
+ */
+
+@import url("https://capnkitten.github.io/BetterDiscord/Themes/Material-Discord/css/source.css");
+
+/* Material You addon */
+@import url("https://capnkitten.github.io/BetterDiscord/Themes/Material-Discord/css/addons/material-you/source.css");
+
+/* MATERIAL YOU DARK THEME SETTINGS */
+.theme-dark {
+	/* Adjusted modifiers to match the #230019 background from kitty config */
+	--app-button-active: hsl(340, 100%, 97.1%, 0.1);
+	--app-button-inactive: hsl(340, 100%, 97.1%, 0.05);
+	--main-color: hsl(317.1, 100%, 6.9%); /* background: #230019 */
+	--main-alt: hsl(347.4, 100%, 3.7%);
+	--accent-hsl--material-you: 328, 100%, 88.2%; /* foreground: #ffc3e3 */
+	--accent-text-color--material-you: hsl(317.1, 100%, 6.9%);
+	--accent-secondary-color: hsl(from hsl(328, 100%, 88.2%) h calc(s * 0.2) calc(l * 0.5));
+	--accent-secondary-text-color: hsl(317.1, 100%, 6.9%);
+	--server-color: transparent;
+	--server-folder-color: hsl(340, 100%, 97.1%, 0.085);
+	--status-picker-color: hsl(306.6, 100%, 16.1%);
+	--sidebar-panel-color: hsl(309, 100%, 11.8%);
+	--chat-color: var(--main-color);
+	--message-color: hsl(309, 100%, 11.8%);
+	--message-color-hover: hsl(306.6, 100%, 16.1%);
+	--message-color-alt: hsl(308.7, 100%, 10.8%);
+	--attachment-color: hsl(317.1, 100%, 6.9%);
+	--main-textarea-color: hsl(306.6, 100%, 16.1%);
+	--main-textarea-inner-color: hsl(318.7, 100%, 8.8%);
+	--main-textarea-button-color: hsl(322.3, 100%, 74.7%); /* color8: #ff7ecf */
+	--popout-color: hsl(306.3, 100%, 16.9%);
+	--popout-color-alt: hsl(309, 100%, 11.8%);
+	--popout-header-border: hsl(340, 100%, 97.1%, 0.125);
+	--separator-color: hsl(340, 100%, 97.1%, 0.125);
+	--header-secondary: hsl(336, 100%, 99%); /* color15: #fffafc */
+	--profile-body-background-color: hsl(309, 100%, 11.8%);
+	--input-color: hsl(305, 100%, 14.1%);
+	--input-color-alt: hsl(320.2, 100%, 19.2%);
+	--input-border-color: hsl(314.5, 100%, 22.7%); /* color5: #740058 */
+	--input-text-color: hsl(340, 100%, 97.1%); /* color7: #fff0f5 */
+	--input-placeholder-color: hsl(322.3, 100%, 74.7%); /* color8: #ff7ecf */
+	--input-pill-color: hsl(340, 100%, 97.1%, 0.125);
+	--tab-border-color: hsl(0, 0%, 100%);
+	--interactive-muted: hsl(343, 7%, 41%);
+	--text-disabled: hsl(343, 7%, 40%);
+	--menu-item-hover: hsl(340, 100%, 97.1%, 0.075);
+	--menu-item-select: hsl(340, 100%, 97.1%, 0.1);
+	--menu-item-select-accent-opacity: 0.3;
+	--menu-item-text-color: hsl(338.6, 83.1%, 86.1%); /* color14: #f9c1d5 */
+	--card-color-outlined: transparent;
+	--card-color-filled: hsl(308.7, 100%, 10.8%);
+	--card-color-hover: hsl(305, 100%, 14.1%);
+	--card-color-active: hsl(314.5, 100%, 22.7%); /* color5: #740058 */
+	--card-color-alt: hsl(306.6, 100%, 16.1%);
+	--card-color-alt-hover: hsl(319.4, 100%, 18.2%);
+	--card-border-color: hsl(314.5, 100%, 22.7%); /* color5: #740058 */
+	--card-header-text-color: hsl(340, 100%, 97.1%);
+	--card-button-color: hsl(340, 100%, 97.1%, 0.09);
+	--card-button-color-hover: hsl(340, 100%, 97.1%, 0.135);
+	--activity-card-color: hsl(340, 100%, 97.1%, 0.0475);
+	--activity-card-color--hover: hsl(340, 100%, 97.1%, 0.06);
+	--activity-card-color--active: hsl(340, 100%, 97.1%, 0.07);
+	--activity-card-color--inset: hsl(340, 100%, 97.1%, 0.05);
+	--button-link-color: hsl(340, 100%, 97.1%);
+	--button-link-text-color: hsl(340, 100%, 97.1%);
+	--button-border-color: hsl(314.5, 100%, 22.7%);
+	--switch-knob-color: hsl(343, 7%, 47%);
+	--switch-knob-color-modal: hsl(343, 7%, 56%);
+	--switch-knob-checked: hsl(317.1, 100%, 6.9%);
+	--switch-slider-color: hsl(319.8, 100%, 17.3%);
+	--switch-slider-color-modal: var(--switch-slider-color);
+	--switch-slider-checked: hsl(328, 100%, 88.2%);
+	--switch-color-modifier: 1.3;
+	--slider-bar-background: hsl(from hsl(328, 100%, 88.2%) h calc(s * 0.36) calc(l * 0.32));
+	--slider-mark-color: hsl(from hsl(328, 100%, 88.2%) h calc(s * 0.33) calc(l * 0.5));
+	--md-ripple-color: 340, 100%, 97.1%;
+	--scrollbar-color: hsl(338.6, 83.1%, 86.1%);
+	--text-brand: hsl(328, 100%, 88.2%);
+	--text-link: hsl(328, 100%, 88.2%);
+}
+
+:root {
+    /* APP FONT SETTINGS */
+    --app-font: "gg sans";
+    --app-font-width: 100;
+    --app-font-roundness: 100;
+
+	--app-watermark-one: "uWu";
+	--app-watermark-two: "Discord";
+
+	/* ACCENT HSL AND TEXT COLOR SETTINGS (Mapped to kitty foreground: #ffc3e3) */
+	--accent-hue: 327.5;
+	--accent-saturation: 100%;
+	--accent-lightness: 88.4%;
+	--accent-text-color: hsl(0,0%,100%); /* DOES NOTHING WITH MATERIAL YOU ENABLED */
+	--accent-button-action: hsl(0,0%,100%);
+
+	/* ALERT HSL AND TEXT COLOR SETTINGS (Mapped to kitty color1: #ff9286) */
+	--alert-hue: 6;
+    --alert-saturation: 100%;
+    --alert-lightness: 76.3%;
+	--alert-text-color: hsl(0,0%,100%); /* DOES NOTHING WITH MATERIAL YOU ENABLED */
+
+	/* WARNING HSL AND TEXT COLOR SETTINGS (Mapped to kitty color3: #fbc542) */
+	--warning-hue: 42.8;
+    --warning-saturation: 95.9%;
+    --warning-lightness: 62.2%;
+	--warning-text-color: hsl(0,0%,100%); /* DOES NOTHING WITH MATERIAL YOU ENABLED */
+
+	/* MESSAGE SETTINGS */
+	--message-radius: 18px;
+	--message-padding-top: 8px;
+	--message-padding-side: 12px;
+
+	/* MESSAGE MEDIA SETTINGS */
+	--media-radius: 10px;
+
+	/* CARD SETTINGS */
+	--card-radius: 8px;
+	--card-radius-big: 18px;
+
+	/* BUTTON SETTINGS */
+	--button-height: 40px;
+	--button-padding: 16px;
+	--button-action-color: hsl(0,0%,100%);
+
+	/* INPUT SETTINGS */
+	--input-height: 40px;
+	--input-padding: 12px;
+
+	/* POPOUT AND MODAL SETTINGS */
+	--popout-radius: 8px;
+	--popout-radius-big: 18px;
+
+	/* TOOLTIP SETTINGS */
+	--tooltip-color: hsl(322,100%,17.6%,0.9); /* Tinted dark pink to blend with the palette */
+	--tooltip-text-color: hsl(0,0%,87%);
+	--tooltip-font-size: 12px;
+	--tooltip-padding: 8px;
+	--tooltip-radius: 8px;
+
+	/* SCROLLBAR SETTINGS */
+	--scrollbar-width: 10px;
+	--scrollbar-thin-width: 6px;
+}
+

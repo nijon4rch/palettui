@@ -1,0 +1,68 @@
+:root {
+    /* Primary Brand Colors */
+    --adw-accent-bg-light: #240019;
+    --adw-accent-bg-dark: #240019;
+    --adw-accent-fg: #ff7ecf;
+
+    /* Destructive/Error (Kept mostly original, adjusted text contrast) */
+    --adw-destructive-bg-light: var(--adw-red-3);
+    --adw-destructive-bg-dark: var(--adw-red-4);
+    --adw-destructive-fg: #ffffff;
+    --adw-error-bg-light: var(--adw-red-3);
+    --adw-error-bg-dark: var(--adw-red-4);
+    --adw-error-fg: #ffffff;
+
+    /* Success/Warning */
+    --adw-success-bg-light: var(--adw-green-4);
+    --adw-success-bg-dark: var(--adw-green-5);
+    --adw-success-fg: #ffffff;
+    --adw-warning-bg-light: var(--adw-yellow-5);
+    --adw-warning-bg-dark: #cd9309;
+    --adw-warning-fg: rgba(0,0,0,0.8);
+
+    /* Main Surface Areas */
+    --adw-window-bg: #240019;
+    --adw-window-fg: #ff7ecf;
+    --adw-view-bg: #240019;
+    --adw-view-fg: #ff7ecf;
+
+    /* Headerbar */
+    --adw-headerbar-bg: #240019;
+    --adw-headerbar-fg: #ff7ecf;
+    --adw-headerbar-backdrop: #240019;
+    --adw-headerbar-shade: rgba(0, 0, 0, 0.36);
+    --adw-headerbar-darker-shade: rgba(0, 0, 0, 0.5);
+
+    /* Sidebars (Using elements-background for contrast) */
+    --adw-sidebar-bg: #3c002b;
+    --adw-sidebar-fg: #ff7ecf;
+    --adw-sidebar-backdrop: #240019;
+    --adw-sidebar-shade: rgba(0, 0, 0, 0.25);
+
+    --adw-secondary-sidebar-bg: #3c002b;
+    --adw-secondary-sidebar-fg: #ff7ecf;
+    --adw-secondary-sidebar-backdrop: #240019;
+    --adw-secondary-sidebar-shade: rgba(0, 0, 0, 0.25);
+
+    /* Cards, Dialogs, and Popovers (Using elements-background) */
+    --adw-card-bg: #3c002b;
+    --adw-card-fg: #ff7ecf;
+    --adw-card-shade: rgba(0, 0, 0, 0.36);
+
+    --adw-dialog-bg: #3c002b;
+    --adw-dialog-fg: #ff7ecf;
+
+    --adw-popover-bg: #3c002b;
+    --adw-popover-fg: #ff7ecf;
+    --adw-popover-shade: rgba(0, 0, 0, 0.25);
+
+    /* Miscellaneous Elements */
+    --adw-thumbnail-bg: #3c002b;
+    --adw-thumbnail-fg: #ff7ecf;
+    --adw-shade: rgba(0, 0, 0, 0.25);
+    --adw-banner: #3c002b;
+
+    --adw-user-offline: #5e5e5e;
+    --adw-user-online: #ff7ecf; /* Using foreground color for online status */
+    --adw-user-ingame: var(--adw-green-3);
+}

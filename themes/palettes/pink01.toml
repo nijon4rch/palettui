@@ -1,0 +1,53 @@
+name = "pink01"
+dark = true
+ansi = [
+    "#240019",
+    "#ff928d",
+    "#2acc00",
+    "#d8ab00",
+    "#8eafff",
+    "#fe80ff",
+    "#00c3cf",
+    "#ffc3e3",
+    "#f400bc",
+    "#ffbbb7",
+    "#45ea24",
+    "#f9c600",
+    "#b9cbff",
+    "#ffb3fa",
+    "#00e1ee",
+    "#fff4f7",
+]
+
+[colors]
+accent = "#ff7ecf"
+accent_bright = "#ff19c4"
+accent_dim = "#740058"
+accent_fg = "#3c002b"
+bg = "#240019"
+bg_dim = "#0e0008"
+error = "#ff9286"
+fg = "#ffc3e3"
+fg_bright = "#fff0f5"
+fg_muted = "#ff7ecf"
+info = "#7cb3ff"
+secondary = "#ff9bbe"
+success = "#2cd500"
+surface = "#3c002b"
+surface_high = "#4e003a"
+surface_highest = "#610048"
+tertiary = "#ff8797"
+warning = "#fabd00"
+
+[generator]
+style = "vibrant"
+dark = true
+contrast = 1.0
+chroma_boost = 3.0
+bg_saturation = 10.0
+accent_saturation = 2.002
+harmony = 0.097
+seed_index = 0
+
+[generator.source]
+color = "#ff00c4"
