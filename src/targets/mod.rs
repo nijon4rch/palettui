@@ -29,11 +29,7 @@ impl Ctx<'_> {
     /// The pristine (baseline) copy of a live path.
     pub fn source(&self, live: &Path) -> Result<PathBuf> {
         let p = backup::baseline_source(&self.baseline, live);
-        if exists_any(&p) {
-            Ok(p)
-        } else {
-            bail!("{} is not in the baseline backup (run `themechanger backup --extend`)", live.display())
-        }
+        if exists_any(&p) { Ok(p) } else { bail!("{} is not in the baseline backup (run `themechanger backup --extend`)", live.display()) }
     }
 
     /// Recolor a baseline text file and write it to `out`.
@@ -43,6 +39,18 @@ impl Ctx<'_> {
         let (new, n) = recolor(&text, syn, &self.map);
         crate::util::write_atomic(out, new.as_bytes())?;
         Ok(n)
+    }
+
+    /// Recolor CSS files in place. Returns a summary of what was written.
+    fn recolor_css_files(&self, paths: &[String]) -> Result<String> {
+        let done: Vec<String> = files(paths)
+            .iter()
+            .map(|live| {
+                let n = self.recolor_file(live, live, Syntax::Css)?;
+                Ok(format!("{} ({n} colors)", crate::config::tilde(live)))
+            })
+            .collect::<Result<_>>()?;
+        Ok(done.join(", "))
     }
 }
 
@@ -59,16 +67,8 @@ pub enum Target {
 }
 
 impl Target {
-    pub const ALL: [Target; 8] = [
-        Target::Gtk,
-        Target::Kvantum,
-        Target::Flatpak,
-        Target::Steam,
-        Target::Telegram,
-        Target::Discord,
-        Target::Nvim,
-        Target::Kitty,
-    ];
+    pub const ALL: [Target; 8] =
+        [Target::Gtk, Target::Kvantum, Target::Flatpak, Target::Steam, Target::Telegram, Target::Discord, Target::Nvim, Target::Kitty];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -171,13 +171,11 @@ pub struct Report {
 /// Apply `dst` to the selected targets in parallel.
 pub fn apply(cfg: &Config, dst: &Palette, only: &[Target]) -> Result<Vec<Report>> {
     let baseline = backup::ensure_baseline(cfg)?;
-    let _ = backup::extend_baseline(cfg);
+    let _ = backup::extend_baseline(cfg, false);
     let src = crate::palette::resolve(&cfg.baseline_palette).unwrap_or_else(|_| Palette::original_pink());
     let ctx = Ctx { cfg, dst, map: Mapper::new(&src, dst), baseline };
-    let targets: Vec<Target> = Target::ALL
-        .into_iter()
-        .filter(|t| if only.is_empty() { t.enabled(cfg) } else { only.contains(t) })
-        .collect();
+    let targets: Vec<Target> =
+        Target::ALL.into_iter().filter(|t| if only.is_empty() { t.enabled(cfg) } else { only.contains(t) }).collect();
     use rayon::prelude::*;
     let reports: Vec<Report> = targets
         .par_iter()
@@ -188,17 +186,19 @@ pub fn apply(cfg: &Config, dst: &Palette, only: &[Target]) -> Result<Vec<Report>
         })
         .collect();
     // remember what is applied
-    let mut cur = dst.clone();
-    if cur.name.is_empty() {
-        cur.name = "current".into();
+    if reports.iter().any(|r| r.result.is_ok()) {
+        let mut cur = dst.clone();
+        if cur.name.is_empty() {
+            cur.name = "current".into();
+        }
+        cur.save(&crate::palette::current_path())?;
     }
-    let _ = cur.save(&crate::paths::config_dir().join("current.toml"));
     Ok(reports)
 }
 
 /// The palette that is currently applied (if any).
 pub fn current_palette() -> Option<Palette> {
-    Palette::load(&crate::paths::config_dir().join("current.toml")).ok()
+    Palette::load(&crate::palette::current_path()).ok()
 }
 
 pub fn reload_after_restore() {

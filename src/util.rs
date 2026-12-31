@@ -1,13 +1,15 @@
 //! Filesystem / process helpers and a tiny order-preserving INI editor.
 
 use anyhow::{Context, Result};
+use std::fmt;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Write atomically (temp file + rename). Replaces symlinks with real files.
-/// Skips the write when the content is unchanged.
+/// Write atomically (temp file + rename), keeping the permissions of an existing file.
+/// Replaces symlinks with real files. Skips the write when the content is unchanged.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<bool> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_file()
@@ -24,10 +26,12 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<bool> {
         let mut f = fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
         f.write_all(data)?;
     }
-    if let Ok(m) = fs::symlink_metadata(path)
-        && m.file_type().is_dir()
-    {
-        fs::remove_dir_all(path)?;
+    if let Ok(m) = fs::symlink_metadata(path) {
+        if m.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else if m.is_file() {
+            fs::set_permissions(&tmp, m.permissions())?;
+        }
     }
     fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(true)
@@ -100,23 +104,18 @@ pub fn run(cmd: &str, args: &[&str]) -> Option<String> {
 }
 
 pub fn which(cmd: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
-        .unwrap_or(false)
+    std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file())).unwrap_or(false)
 }
 
 /// Processes owned by us: (pid, comm, argv).
 pub fn processes() -> Vec<(u32, String, Vec<String>)> {
-    let uid = unsafe_uid();
+    let uid = current_uid();
     let mut v = Vec::new();
     let Ok(rd) = fs::read_dir("/proc") else { return v };
     for e in rd.flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
         let dir = e.path();
-        if let Some(uid) = &uid
-            && let Ok(st) = fs::read_to_string(dir.join("status"))
-            && !st.lines().any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(1) == Some(uid.as_str()))
-        {
+        if uid.is_some() && fs::metadata(&dir).ok().map(|m| m.uid()) != uid {
             continue;
         }
         let comm = fs::read_to_string(dir.join("comm")).unwrap_or_default().trim().to_string();
@@ -128,9 +127,8 @@ pub fn processes() -> Vec<(u32, String, Vec<String>)> {
     v
 }
 
-fn unsafe_uid() -> Option<String> {
-    let st = fs::read_to_string("/proc/self/status").ok()?;
-    st.lines().find(|l| l.starts_with("Uid:"))?.split_whitespace().nth(1).map(String::from)
+pub fn current_uid() -> Option<u32> {
+    fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 
 pub fn signal(pid: u32, sig: &str) {
@@ -156,11 +154,8 @@ impl Ini {
     fn section_range(&self, section: &str) -> Option<(usize, usize)> {
         let header = format!("[{section}]");
         let start = self.lines.iter().position(|l| l.trim() == header)?;
-        let end = self.lines[start + 1..]
-            .iter()
-            .position(|l| l.trim_start().starts_with('['))
-            .map(|p| start + 1 + p)
-            .unwrap_or(self.lines.len());
+        let end =
+            self.lines[start + 1..].iter().position(|l| l.trim_start().starts_with('[')).map(|p| start + 1 + p).unwrap_or(self.lines.len());
         Some((start, end))
     }
 
@@ -196,11 +191,11 @@ impl Ini {
             }
         }
     }
+}
 
-    pub fn to_string(&self) -> String {
-        let mut s = self.lines.join("\n");
-        s.push('\n');
-        s
+impl fmt::Display for Ini {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.lines.iter().try_for_each(|l| writeln!(f, "{l}"))
     }
 }
 

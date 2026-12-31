@@ -65,8 +65,9 @@ ansi[0..16]`, plus a `dark` flag. Palettes are stored as TOML in
 ## 5. Backup & restore
 
 `~/.local/share/themechanger/backups/<timestamp>/` holds a copy of every target file (with
-symlinks preserved) and a `manifest.toml` that also stores the gsettings values.
-`themechanger restore [id]` puts everything back. The first backup is the baseline.
+symlinks preserved) and a `manifest.toml` that also stores the gsettings values and which
+paths did not exist. `themechanger restore [id]` puts everything back, after saving the current
+state as another backup. The first backup is the baseline.
 Telegram's active theme lives inside the encrypted `tdata` and cannot be backed up; you
 switch back from Telegram's own settings.
 

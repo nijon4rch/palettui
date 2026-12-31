@@ -49,8 +49,22 @@ roles! {
 pub const ROLE_COUNT: usize = Role::ALL.len();
 
 pub const ANSI_NAMES: [&str; 16] = [
-    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "bright black", "bright red", "bright green",
-    "bright yellow", "bright blue", "bright magenta", "bright cyan", "bright white",
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "white",
+    "bright black",
+    "bright red",
+    "bright green",
+    "bright yellow",
+    "bright blue",
+    "bright magenta",
+    "bright cyan",
+    "bright white",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,8 +104,8 @@ impl Palette {
             dark: true,
             roles: [Rgb::BLACK; ROLE_COUNT],
             ansi: [
-                "#20000f", "#ff595f", "#8eff69", "#ffdd59", "#f2477a", "#760023", "#ff0055", "#ffedf2", "#a5979b", "#ffffff",
-                "#b0ff96", "#ffe996", "#ff7fa5", "#ff96b5", "#ffbbcf", "#fff7f9",
+                "#20000f", "#ff595f", "#8eff69", "#ffdd59", "#f2477a", "#760023", "#ff0055", "#ffedf2", "#a5979b", "#ffffff", "#b0ff96",
+                "#ffe996", "#ff7fa5", "#ff96b5", "#ffbbcf", "#fff7f9",
             ]
             .map(h),
             generator: None,
@@ -121,11 +135,8 @@ impl Palette {
         p
     }
 
-    pub fn get(&self, key: &str) -> Option<Rgb> {
-        if let Some(r) = Role::from_name(key) {
-            return Some(self[r]);
-        }
-        parse_ansi_key(key).map(|i| self.ansi[i])
+    pub fn same_colors(&self, other: &Palette) -> bool {
+        self.roles == other.roles && self.ansi == other.ansi
     }
 
     pub fn set(&mut self, key: &str, c: Rgb) -> Result<()> {
@@ -183,10 +194,7 @@ impl Palette {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(path, self.to_toml()?)?;
+        crate::util::write_atomic(path, self.to_toml()?.as_bytes())?;
         Ok(())
     }
 }
@@ -228,6 +236,22 @@ pub fn palette_path(name: &str) -> PathBuf {
     palettes_dir().join(format!("{name}.toml"))
 }
 
+/// The last applied palette.
+pub fn current_path() -> PathBuf {
+    crate::paths::config_dir().join("current.toml")
+}
+
+/// Reject names that would escape the palette directory or shadow a built-in palette.
+pub fn validate_name(name: &str) -> Result<()> {
+    if matches!(name, "original" | "current") {
+        bail!("'{name}' is reserved; choose another palette name");
+    }
+    if name.trim().is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
+        bail!("invalid palette name '{name}'");
+    }
+    Ok(())
+}
+
 pub fn list_palettes() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(palettes_dir())
         .into_iter()
@@ -252,8 +276,10 @@ pub fn resolve(arg: &str) -> Result<Palette> {
     if path.exists() {
         return Palette::load(&path);
     }
-    if arg == "original" {
-        return Ok(Palette::original_pink());
+    match arg {
+        "original" => return Ok(Palette::original_pink()),
+        "current" if current_path().exists() => return Palette::load(&current_path()),
+        _ => {}
     }
     bail!("no palette named '{arg}' (saved: {})", list_palettes().join(", "))
 }
@@ -271,5 +297,15 @@ mod tests {
         let p = Palette::original_pink();
         let q = Palette::from_toml(&p.to_toml().unwrap()).unwrap();
         assert_eq!(p, q);
+    }
+
+    #[test]
+    fn names() {
+        for ok in ["pink01", "my theme", "a.b"] {
+            assert!(validate_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", " ", "original", "current", "../x", "a/b", ".hidden"] {
+            assert!(validate_name(bad).is_err(), "{bad}");
+        }
     }
 }

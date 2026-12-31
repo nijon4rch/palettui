@@ -5,11 +5,8 @@ use crate::paths::xdg_data;
 use crate::util::{Ini, write_atomic};
 use anyhow::Result;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
-pub static OVERRIDES_LOCK: Mutex<()> = Mutex::new(());
-
-pub fn overrides_dir() -> PathBuf {
+fn overrides_dir() -> PathBuf {
     xdg_data().join("flatpak/overrides")
 }
 
@@ -18,8 +15,7 @@ pub fn backup_paths() -> Vec<PathBuf> {
 }
 
 /// Add filesystem entries to an app's (or "global") override file.
-pub fn add_filesystems(app: &str, entries: &[&str]) -> Result<bool> {
-    let _g = OVERRIDES_LOCK.lock().unwrap();
+fn add_filesystems(app: &str, entries: &[&str]) -> Result<()> {
     let path = overrides_dir().join(app);
     let mut ini = Ini::load(&path);
     let cur = ini.get("Context", "filesystems").unwrap_or_default();
@@ -35,7 +31,7 @@ pub fn add_filesystems(app: &str, entries: &[&str]) -> Result<bool> {
         ini.set("Context", "filesystems", &format!("{};", list.join(";")));
         write_atomic(&path, ini.to_string().as_bytes())?;
     }
-    Ok(changed)
+    Ok(())
 }
 
 pub fn apply(ctx: &Ctx) -> Result<String> {
@@ -53,7 +49,6 @@ pub fn apply(ctx: &Ctx) -> Result<String> {
     }
     add_filesystems("global", &fs)?;
 
-    let _g = OVERRIDES_LOCK.lock().unwrap();
     let mut updated = vec![];
     let dir = overrides_dir();
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {

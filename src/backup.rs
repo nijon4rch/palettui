@@ -3,8 +3,9 @@
 
 use crate::config::{Config, tilde};
 use crate::paths::{data_dir, expand, rel_to_home};
-use crate::util::{copy_tree, exists_any, remove_any, run};
+use crate::util::{copy_tree, exists_any, remove_any, run, write_atomic};
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,9 @@ pub struct Manifest {
     pub note: String,
     /// Paths (with `~/`) that existed and were copied.
     pub paths: Vec<String>,
+    /// Paths that did not exist at that time; restoring removes them again.
+    #[serde(default)]
+    pub absent: Vec<String>,
     /// "schema key" -> value as printed by `gsettings get`
     #[serde(default)]
     pub gsettings: BTreeMap<String, String>,
@@ -29,6 +33,14 @@ pub struct Manifest {
 
 pub fn backups_dir() -> PathBuf {
     data_dir().join("backups")
+}
+
+/// Whether a new backup becomes the baseline.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Baseline {
+    IfMissing,
+    Replace,
+    Never,
 }
 
 fn baseline_marker() -> PathBuf {
@@ -70,50 +82,49 @@ fn new_id() -> String {
     id
 }
 
-/// Create a backup of all target paths. Becomes the baseline if none exists (or `as_baseline`).
-pub fn create(cfg: &Config, note: &str, as_baseline: bool) -> Result<Manifest> {
+/// Create a backup of all target paths.
+pub fn create(cfg: &Config, note: &str, baseline: Baseline) -> Result<Manifest> {
+    snapshot(crate::targets::backup_paths(cfg), note, baseline)
+}
+
+fn snapshot(mut paths: Vec<PathBuf>, note: &str, baseline: Baseline) -> Result<Manifest> {
     let id = new_id();
     let root = backups_dir().join(&id);
     let files = root.join("files");
     std::fs::create_dir_all(&files)?;
-    let mut paths: Vec<PathBuf> = crate::targets::backup_paths(cfg);
+    // drop duplicates and paths contained in other listed paths (parents sort first)
     paths.sort();
-    paths.dedup();
-    // drop paths contained in other listed paths
-    let all = paths.clone();
-    paths.retain(|p| !all.iter().any(|q| q != p && p.starts_with(q)));
+    paths.dedup_by(|p, kept| p.starts_with(kept));
 
-    let results: Vec<Result<Option<String>>> = {
-        use rayon::prelude::*;
-        paths
-            .par_iter()
-            .map(|p| {
-                if !exists_any(p) {
-                    return Ok(None);
-                }
-                copy_tree(p, &files.join(rel_to_home(p))).with_context(|| format!("backing up {}", p.display()))?;
-                Ok(Some(tilde(p)))
-            })
-            .collect()
-    };
-    let mut saved = Vec::new();
-    for r in results {
-        if let Some(p) = r? {
-            saved.push(p);
-        }
-    }
-    let mut gs = BTreeMap::new();
+    let (present, absent): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| exists_any(p));
+    present.par_iter().try_for_each(|p| -> Result<()> {
+        copy_tree(p, &files.join(rel_to_home(p))).with_context(|| format!("backing up {}", p.display()))?;
+        Ok(())
+    })?;
+    let mut gsettings = BTreeMap::new();
     for (schema, key) in GSETTINGS_KEYS {
         if let Some(v) = run("gsettings", &["get", schema, key]) {
-            gs.insert(format!("{schema} {key}"), v.trim().to_string());
+            gsettings.insert(format!("{schema} {key}"), v.trim().to_string());
         }
     }
-    let m = Manifest { id: id.clone(), note: note.to_string(), paths: saved, gsettings: gs };
-    std::fs::write(root.join("manifest.toml"), toml::to_string_pretty(&m)?)?;
-    if as_baseline || baseline_id().is_none() {
-        std::fs::write(baseline_marker(), &id)?;
+    let tildes = |v: &[PathBuf]| v.iter().map(|p| tilde(p)).collect();
+    let m = Manifest { id, note: note.to_string(), paths: tildes(&present), absent: tildes(&absent), gsettings };
+    write_manifest(&m)?;
+    if baseline == Baseline::Replace || (baseline == Baseline::IfMissing && baseline_id().is_none()) {
+        write_atomic(&baseline_marker(), m.id.as_bytes())?;
     }
     Ok(m)
+}
+
+fn read_manifest(id: &str) -> Result<Manifest> {
+    let path = backups_dir().join(id).join("manifest.toml");
+    let s = std::fs::read_to_string(&path).with_context(|| format!("backup '{id}' not found"))?;
+    toml::from_str(&s).with_context(|| format!("parsing {}", path.display()))
+}
+
+fn write_manifest(m: &Manifest) -> Result<()> {
+    write_atomic(&backups_dir().join(&m.id).join("manifest.toml"), toml::to_string_pretty(m)?.as_bytes())?;
+    Ok(())
 }
 
 /// Make sure a baseline exists; creates one from the live system on first use.
@@ -121,64 +132,81 @@ pub fn ensure_baseline(cfg: &Config) -> Result<PathBuf> {
     if let Some(r) = baseline_root() {
         return Ok(r);
     }
-    create(cfg, "baseline (first run)", true)?;
+    create(cfg, "baseline (first run)", Baseline::Replace)?;
     baseline_root().context("baseline backup missing after creation")
 }
 
 /// Add paths that are not yet in the baseline (e.g. a newly enabled target).
-pub fn extend_baseline(cfg: &Config) -> Result<Vec<String>> {
+///
+/// Paths recorded as absent were created after the baseline, usually by themechanger itself, so
+/// they are not pristine and only added with `include_absent`.
+pub fn extend_baseline(cfg: &Config, include_absent: bool) -> Result<Vec<String>> {
     let Some(id) = baseline_id() else { return Ok(vec![]) };
-    let root = backups_dir().join(&id);
-    let mpath = root.join("manifest.toml");
-    let mut m: Manifest = toml::from_str(&std::fs::read_to_string(&mpath)?)?;
+    let mut m = read_manifest(&id)?;
+    let files = backups_dir().join(&id).join("files");
     let mut added = Vec::new();
     for p in crate::targets::backup_paths(cfg) {
-        let t = tilde(&p);
-        if m.paths.iter().any(|q| p.starts_with(expand(q))) || !exists_any(&p) {
+        let covers = |v: &[String]| v.iter().any(|q| p.starts_with(expand(q)));
+        if covers(&m.paths) || (covers(&m.absent) && !include_absent) || !exists_any(&p) {
             continue;
         }
-        copy_tree(&p, &root.join("files").join(rel_to_home(&p)))?;
+        copy_tree(&p, &files.join(rel_to_home(&p)))?;
+        let t = tilde(&p);
+        m.absent.retain(|q| *q != t);
         m.paths.push(t.clone());
         added.push(t);
     }
     if !added.is_empty() {
-        std::fs::write(&mpath, toml::to_string_pretty(&m)?)?;
+        write_manifest(&m)?;
     }
     Ok(added)
 }
 
-/// Restore a backup (default: the baseline).
-pub fn restore(id: Option<&str>) -> Result<Manifest> {
+/// Restore a backup (default: the baseline). The state being replaced is backed up first, since
+/// whole directories are swapped out. Returns the restored backup and that safety backup.
+pub fn restore(id: Option<&str>) -> Result<(Manifest, Manifest)> {
     let id = match id {
         Some(i) => i.to_string(),
         None => baseline_id().context("no baseline backup exists")?,
     };
-    let root = backups_dir().join(&id);
-    let m: Manifest = toml::from_str(
-        &std::fs::read_to_string(root.join("manifest.toml")).with_context(|| format!("backup '{id}' not found"))?,
-    )?;
-    for p in &m.paths {
-        let live = expand(p);
-        let src = root.join("files").join(rel_to_home(&live));
+    let m = read_manifest(&id)?;
+    let files = backups_dir().join(&id).join("files");
+    // system themes were only copied as baseline sources
+    let live = |v: &[String]| -> Vec<PathBuf> { v.iter().map(|p| expand(p)).filter(|p| !p.starts_with("/usr")).collect() };
+    let (present, absent) = (live(&m.paths), live(&m.absent));
+
+    // check everything before touching anything
+    for p in &present {
+        let src = files.join(rel_to_home(p));
         if !exists_any(&src) {
             bail!("backup is missing {}", src.display());
         }
-        if live.starts_with("/usr") {
-            continue; // system themes were only copied as baseline sources
-        }
-        remove_any(&live)?;
-        copy_tree(&src, &live)?;
+    }
+    let previous = snapshot([present.clone(), absent.clone()].concat(), &format!("before restoring {id}"), Baseline::Never)?;
+
+    for p in &absent {
+        remove_any(p)?;
+    }
+    for p in &present {
+        remove_any(p)?;
+        copy_tree(&files.join(rel_to_home(p)), p)?;
     }
     for (k, v) in &m.gsettings {
         if let Some((schema, key)) = k.split_once(' ') {
-            let v = v.trim_matches('\'');
-            run("gsettings", &["set", schema, key, v]);
+            run("gsettings", &["set", schema, key, v.trim_matches('\'')]);
         }
     }
+    remove_any(&crate::palette::current_path())?;
     crate::targets::reload_after_restore();
-    Ok(m)
+    Ok((m, previous))
 }
 
+/// Where the pristine copy of `live` can be read.
 pub fn baseline_source(baseline: &Path, live: &Path) -> PathBuf {
-    baseline.join(rel_to_home(live))
+    let p = baseline.join(rel_to_home(live));
+    // symlinks are backed up as symlinks; a relative one only resolves from its original place
+    match std::fs::read_link(&p) {
+        Ok(target) if !p.exists() => live.parent().unwrap_or(live).join(target),
+        _ => p,
+    }
 }

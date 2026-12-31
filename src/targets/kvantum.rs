@@ -65,19 +65,14 @@ fn match_gtk(conf: &str, p: &Palette) -> String {
     use Role::*;
     let general = |key: &str| -> Option<Rgb> {
         Some(match key {
-            "window.color" | "base.color" | "alt.base.color" | "dark.color" | "mid.color" => match key {
-                "alt.base.color" => p[Surface],
-                "dark.color" => p[BgDim],
-                "mid.color" => p[Surface],
-                _ => p[Bg],
-            },
+            "window.color" | "base.color" => p[Bg],
+            "alt.base.color" | "mid.color" => p[Surface],
+            "dark.color" => p[BgDim],
             "button.color" => p[SurfaceHigh],
             "light.color" | "mid.light.color" => p[SurfaceHighest],
             "highlight.color" => p[Accent],
             "inactive.highlight.color" => p[AccentDim],
-            "text.color" | "window.text.color" | "button.text.color" | "tooltip.text.color" | "progress.indicator.text.color" => {
-                p[Fg]
-            }
+            "text.color" | "window.text.color" | "button.text.color" | "tooltip.text.color" | "progress.indicator.text.color" => p[Fg],
             "highlight.text.color" => p[AccentFg],
             "disabled.text.color" => p[FgMuted],
             "link.color" => p[AccentBright],
@@ -121,28 +116,28 @@ pub fn qtct_scheme(p: &Palette) -> String {
     let row = |text: Rgb, disabled: bool| -> String {
         let t = if disabled { p[FgMuted] } else { text };
         [
-            a(t, 0xff),                                     // WindowText
-            a(p[SurfaceHigh], 0xff),                        // Button
-            a(p[SurfaceHighest], 0xff),                     // Light
-            a(p[SurfaceHigh], 0xff),                        // Midlight
-            a(p[BgDim], 0xff),                              // Dark
-            a(p[Surface], 0xff),                            // Mid
-            a(t, 0xff),                                     // Text
-            a(p[FgBright], 0xff),                           // BrightText
-            a(t, 0xff),                                     // ButtonText
-            a(p[Bg], 0xff),                                 // Base
-            a(p[Bg], 0xff),                                 // Window
-            a(Rgb::BLACK, 0xff),                            // Shadow
+            a(t, 0xff),                                               // WindowText
+            a(p[SurfaceHigh], 0xff),                                  // Button
+            a(p[SurfaceHighest], 0xff),                               // Light
+            a(p[SurfaceHigh], 0xff),                                  // Midlight
+            a(p[BgDim], 0xff),                                        // Dark
+            a(p[Surface], 0xff),                                      // Mid
+            a(t, 0xff),                                               // Text
+            a(p[FgBright], 0xff),                                     // BrightText
+            a(t, 0xff),                                               // ButtonText
+            a(p[Bg], 0xff),                                           // Base
+            a(p[Bg], 0xff),                                           // Window
+            a(Rgb::BLACK, 0xff),                                      // Shadow
             a(if disabled { p[AccentDim] } else { p[Accent] }, 0xff), // Highlight
-            a(p[AccentFg], 0xff),                           // HighlightedText
-            a(p[AccentBright], 0xff),                       // Link
-            a(p[Secondary], 0xff),                          // LinkVisited
-            a(p[Surface], 0xff),                            // AlternateBase
-            a(p[Bg], 0xff),                                 // NoRole
-            a(p[Surface], 0xff),                            // ToolTipBase
-            a(p[Fg], 0xff),                                 // ToolTipText
-            a(p[FgMuted], 0x80),                            // PlaceholderText
-            a(p[Accent], 0xff),                             // Accent
+            a(p[AccentFg], 0xff),                                     // HighlightedText
+            a(p[AccentBright], 0xff),                                 // Link
+            a(p[Secondary], 0xff),                                    // LinkVisited
+            a(p[Surface], 0xff),                                      // AlternateBase
+            a(p[Bg], 0xff),                                           // NoRole
+            a(p[Surface], 0xff),                                      // ToolTipBase
+            a(p[Fg], 0xff),                                           // ToolTipText
+            a(p[FgMuted], 0x80),                                      // PlaceholderText
+            a(p[Accent], 0xff),                                       // Accent
         ]
         .join(", ")
     };

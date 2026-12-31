@@ -20,10 +20,8 @@ fn pad(s: &str, w: usize) -> String {
 
 pub fn draw(f: &mut Frame, area: Rect, p: &Palette) {
     use Role::*;
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(tc(p[SurfaceHighest])))
-        .title(Span::styled(
+    let block =
+        Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(tc(p[SurfaceHighest]))).title(Span::styled(
             format!(" Preview — {} ", if p.name.is_empty() { "unsaved" } else { &p.name }),
             Style::new().fg(tc(p[Accent])).add_modifier(Modifier::BOLD),
         ));
@@ -150,7 +148,11 @@ fn draw_terminal(f: &mut Frame, area: Rect, p: &Palette) {
         Line::from(vec![Span::styled("drwxr-xr-x ", s(a(8))), Span::styled("src/", s(a(4)).add_modifier(Modifier::BOLD))]),
         Line::from(vec![Span::styled("-rwxr-xr-x ", s(a(8))), Span::styled("build.sh", s(a(2)).add_modifier(Modifier::BOLD))]),
         Line::from(vec![Span::styled("-rw-r--r-- ", s(a(8))), Span::styled("notes.md", s(a(7)))]),
-        Line::from(vec![Span::styled("error: ", s(a(1)).add_modifier(Modifier::BOLD)), Span::styled("failed ", s(a(7))), Span::styled("warn", s(a(3)))]),
+        Line::from(vec![
+            Span::styled("error: ", s(a(1)).add_modifier(Modifier::BOLD)),
+            Span::styled("failed ", s(a(7))),
+            Span::styled("warn", s(a(3))),
+        ]),
         Line::from(vec![Span::styled("❯ ", s(a(5))), Span::styled("█", s(p[Fg]))]),
     ];
     let row = |r: std::ops::Range<usize>| Line::from(r.map(|i| Span::styled("   ", Style::new().bg(tc(a(i))))).collect::<Vec<_>>());
@@ -192,7 +194,10 @@ fn draw_code(f: &mut Frame, area: Rect, p: &Palette) {
             Span::styled(");", s(p[Fg])),
         ]),
         Line::from(Span::styled("}", s(p[Fg]))),
-        Line::from(vec![Span::styled(" NORMAL ", st(p[AccentFg], p[Accent]).add_modifier(Modifier::BOLD)), Span::styled(" main.rs ", st(p[Fg], p[Surface]))]),
+        Line::from(vec![
+            Span::styled(" NORMAL ", st(p[AccentFg], p[Accent]).add_modifier(Modifier::BOLD)),
+            Span::styled(" main.rs ", st(p[Fg], p[Surface])),
+        ]),
     ];
     let b = Block::bordered()
         .border_type(BorderType::Rounded)

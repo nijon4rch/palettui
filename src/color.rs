@@ -52,11 +52,17 @@ impl Rgb {
     }
 
     pub const BLACK: Rgb = Rgb::new(0, 0, 0);
+    #[cfg(test)]
     pub const WHITE: Rgb = Rgb::new(255, 255, 255);
 
-    /// Parse `#rgb`, `#rrggbb`, `rgb`, `rrggbb`.
+    /// Parse `#rgb`, `#rrggbb` or `#rrggbbaa` (alpha is dropped); the `#` is optional.
     pub fn parse(s: &str) -> Option<Rgb> {
-        let s = s.trim().trim_start_matches('#');
+        let s = s.trim();
+        let s = s.strip_prefix('#').unwrap_or(s);
+        // also guarantees that the byte slicing below stays on char boundaries
+        if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let v = |i: usize, n: usize| u8::from_str_radix(&s[i..i + n], 16).ok();
         match s.len() {
             3 => {
@@ -155,11 +161,13 @@ impl Rgb {
     }
 
     /// Relative luminance (WCAG).
+    #[cfg(test)]
     pub fn luminance(self) -> f32 {
         let [r, g, b] = self.to_f32().map(srgb_to_linear);
         0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
+    #[cfg(test)]
     pub fn contrast(self, other: Rgb) -> f32 {
         let (a, b) = (self.luminance(), other.luminance());
         let (hi, lo) = if a > b { (a, b) } else { (b, a) };
@@ -263,5 +271,13 @@ mod tests {
     fn parse() {
         assert_eq!(Rgb::parse("#fff"), Some(Rgb::WHITE));
         assert_eq!(Rgb::parse("F06292"), Some(Rgb::new(0xf0, 0x62, 0x92)));
+        assert_eq!(Rgb::parse("#f0629280"), Some(Rgb::new(0xf0, 0x62, 0x92)));
+    }
+
+    #[test]
+    fn parse_rejects_garbage_without_panicking() {
+        for s in ["", "#", "é€", "日本", "€", "+f+f+f", "##ffffff", "#ffff", "ggg", "-1-1-1"] {
+            assert_eq!(Rgb::parse(s), None, "{s:?}");
+        }
     }
 }

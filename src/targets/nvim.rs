@@ -4,7 +4,8 @@
 use super::Ctx;
 use crate::recolor::Syntax;
 use anyhow::Result;
-use std::path::PathBuf;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -17,31 +18,23 @@ pub fn apply(ctx: &Ctx) -> Result<String> {
     Ok(format!("{total} colors in {} files, reloaded {n} running nvim", ctx.cfg.nvim.files.len()))
 }
 
+/// RPC sockets of our own instances: `$XDG_RUNTIME_DIR/nvim.*`, or `/tmp/nvim.<user>/<id>/nvim.*`
+/// when no runtime dir is set.
 fn sockets() -> Vec<PathBuf> {
-    let mut v = vec![];
-    let mut dirs = vec![];
-    if let Some(r) = std::env::var_os("XDG_RUNTIME_DIR") {
-        dirs.push(PathBuf::from(r));
+    fn nvim_entries(dir: &Path) -> Vec<PathBuf> {
+        let named = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("nvim"));
+        entries(dir).into_iter().filter(named).collect()
     }
-    if let Ok(rd) = std::fs::read_dir("/tmp") {
-        dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("nvim"))));
+    fn entries(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect()
     }
-    for d in dirs {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            let p = e.path();
-            if n.starts_with("nvim") {
-                if p.is_dir() {
-                    v.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
-                } else {
-                    v.push(p);
-                }
-            }
-        }
+    let mut v: Vec<PathBuf> = std::env::var_os("XDG_RUNTIME_DIR").map(|r| nvim_entries(Path::new(&r))).unwrap_or_default();
+    for dir in nvim_entries(Path::new("/tmp")) {
+        v.extend(entries(&dir).iter().flat_map(|id| nvim_entries(id)));
     }
-    use std::os::unix::fs::FileTypeExt;
-    v.retain(|p| std::fs::metadata(p).map(|m| m.file_type().is_socket()).unwrap_or(false));
+    // /tmp is shared: never talk to another user's socket
+    let uid = crate::util::current_uid();
+    v.retain(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket() && Some(m.uid()) == uid));
     v
 }
 
@@ -83,6 +76,7 @@ pub fn reload(modules: &[String]) -> usize {
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
                 _ => {
                     let _ = c.kill();
+                    let _ = c.wait();
                     break;
                 }
             }

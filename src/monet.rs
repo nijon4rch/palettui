@@ -131,21 +131,21 @@ fn c2m(c: Rgb) -> MRgb {
 
 // ---------------- image seeds (cached by path + mtime) ----------------
 
-static SEED_CACHE: LazyLock<Mutex<HashMap<(PathBuf, u128), Vec<Rgb>>>> = LazyLock::new(Default::default);
+type SeedCache = HashMap<String, Vec<Rgb>>;
+static SEED_CACHE: LazyLock<Mutex<SeedCache>> = LazyLock::new(Default::default);
 
 /// Ranked seed colors of an image (Celebi quantizer + Material scoring).
 pub fn image_seeds(path: &Path) -> Result<Vec<Rgb>> {
     let meta = std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-    let key = (path.to_path_buf(), mtime ^ meta.len() as u128);
+    let key = format!("{}:{mtime}:{}", path.display(), meta.len());
     if let Some(v) = SEED_CACHE.lock().unwrap().get(&key) {
         return Ok(v.clone());
     }
     let disk = crate::paths::cache_dir().join("seeds.toml");
-    let disk_key = format!("{}:{}", path.display(), key.1);
     let mut disk_map: HashMap<String, Vec<String>> =
         std::fs::read_to_string(&disk).ok().and_then(|s| toml::from_str(&s).ok()).unwrap_or_default();
-    if let Some(v) = disk_map.get(&disk_key) {
+    if let Some(v) = disk_map.get(&key) {
         let seeds: Vec<Rgb> = v.iter().filter_map(|s| Rgb::parse(s)).collect();
         if !seeds.is_empty() {
             SEED_CACHE.lock().unwrap().insert(key, seeds.clone());
@@ -159,12 +159,13 @@ pub fn image_seeds(path: &Path) -> Result<Vec<Rgb>> {
     let q = QuantizerCelebi::quantize(&pixels, 128);
     let ranked = material_colors::score::Score::score(&q.color_to_count, Some(6), None, None);
     let seeds: Vec<Rgb> = ranked.into_iter().map(m2c).collect();
-    disk_map.insert(disk_key, seeds.iter().map(|c| c.hex()).collect());
-    if disk_map.len() > 64 {
+    if disk_map.len() >= 64 {
         disk_map.clear();
     }
-    let _ = std::fs::create_dir_all(disk.parent().unwrap());
-    let _ = std::fs::write(&disk, toml::to_string(&disk_map).unwrap_or_default());
+    disk_map.insert(key.clone(), seeds.iter().map(|c| c.hex()).collect());
+    if let Ok(s) = toml::to_string(&disk_map) {
+        let _ = crate::util::write_atomic(&disk, s.as_bytes());
+    }
     SEED_CACHE.lock().unwrap().insert(key, seeds.clone());
     Ok(seeds)
 }
@@ -228,7 +229,13 @@ fn tone(dark: bool, t: f64) -> f64 {
 
 pub fn from_seed(seed: Rgb, o: &MonetOptions) -> Palette {
     use Role::*;
-    let scheme = DynamicScheme::by_variant(c2m(seed), &o.style.variant(), o.dark, Some(o.contrast.clamp(-1.0, 1.0)));
+    let bg_exact = match &o.source {
+        Source::Background(c) => Rgb::parse(c),
+        _ => None,
+    };
+    // a background color decides light vs dark by itself
+    let d = bg_exact.map_or(o.dark, Rgb::is_dark);
+    let scheme = DynamicScheme::by_variant(c2m(seed), &o.style.variant(), d, Some(o.contrast.clamp(-1.0, 1.0)));
     let boost = o.chroma_boost.max(0.0);
     let acc = o.accent_saturation.max(0.0) * boost;
     let neu = o.bg_saturation.max(0.0) * boost;
@@ -243,12 +250,6 @@ pub fn from_seed(seed: Rgb, o: &MonetOptions) -> Palette {
 
     // contrast widens the gap between surfaces and text
     let k = o.contrast.clamp(-1.0, 1.0);
-    let bg_exact = match &o.source {
-        Source::Background(c) => Rgb::parse(c),
-        _ => None,
-    };
-    // a background color decides light vs dark by itself
-    let d = bg_exact.map(|b| b.oklab().l < 0.6).unwrap_or(o.dark);
     let mut bg_tone = 6.0 - 2.0 * k;
     let mut step = 5.0;
 
@@ -256,7 +257,7 @@ pub fn from_seed(seed: Rgb, o: &MonetOptions) -> Palette {
         let h = Hct::new(c2m(bg));
         n = Pal::of(h.get_hue(), h.get_chroma() * o.bg_saturation.max(0.0));
         nv = Pal::of(h.get_hue(), (h.get_chroma() * 0.6 * o.bg_saturation.max(0.0)).max(4.0));
-        bg_tone = if h.get_tone() < 50.0 { h.get_tone() } else { 100.0 - h.get_tone() };
+        bg_tone = tone(d, h.get_tone());
         step = if bg_tone > 30.0 { 4.0 } else { 5.0 };
     }
     let surf = |i: f64| {
@@ -352,4 +353,46 @@ pub fn nudge(c: Rgb, dl: f32, dc: f32, dh: f32) -> Rgb {
     l.c = (l.c + dc).clamp(0.0, 0.37);
     l.h = (l.h + dh).rem_euclid(360.0);
     l.to_rgb()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed() -> Rgb {
+        Rgb::new(0x2a, 0x7f, 0xff)
+    }
+
+    #[test]
+    fn every_style_is_readable_in_both_modes() {
+        for style in Style::ALL {
+            for dark in [true, false] {
+                let p = from_seed(seed(), &MonetOptions { style, dark, ..Default::default() });
+                let what = format!("{} dark={dark}", style.name());
+                assert_eq!(p[Role::Bg].is_dark(), dark, "{what}");
+                assert!(p[Role::Fg].contrast(p[Role::Bg]) >= 4.5, "{what}: {} on {}", p[Role::Fg], p[Role::Bg]);
+                assert!(p[Role::AccentFg].contrast(p[Role::Accent]) >= 4.5, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn background_source_pins_background_and_mode() {
+        for (bg, dark) in [("#120018", true), ("#fff0f5", false), ("#808080", true), ("#8a8a8a", false)] {
+            // the requested mode is ignored: the color decides
+            let o = MonetOptions { source: Source::Background(bg.into()), dark: !dark, ..Default::default() };
+            let p = generate(&o).unwrap();
+            assert_eq!((p[Role::Bg].hex().as_str(), p.dark), (bg, dark));
+            let (l, surface) = (p[Role::Bg].luminance(), p[Role::Surface].luminance());
+            assert_eq!(surface > l, dark, "surfaces must move away from the background: {bg} {}", p[Role::Surface]);
+        }
+    }
+
+    #[test]
+    fn style_names_roundtrip() {
+        for s in Style::ALL {
+            assert_eq!(Style::from_name(s.name()), Some(s));
+        }
+        assert_eq!(Style::from_name("fruit_salad"), Some(Style::FruitSalad));
+    }
 }

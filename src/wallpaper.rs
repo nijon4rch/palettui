@@ -50,10 +50,10 @@ pub fn detect() -> Vec<PathBuf> {
             let l = l.trim();
             if let Some(v) = l.strip_prefix("path").map(|r| r.trim_start()).and_then(|r| r.strip_prefix('=')) {
                 out.push(expand(v.trim()));
-            } else if let Some(v) = l.strip_prefix("wallpaper").map(|r| r.trim_start()).and_then(|r| r.strip_prefix('=')) {
-                if let Some((_, p)) = v.split_once(',') {
-                    out.push(expand(p.trim()));
-                }
+            } else if let Some(v) = l.strip_prefix("wallpaper").map(|r| r.trim_start()).and_then(|r| r.strip_prefix('='))
+                && let Some((_, p)) = v.split_once(',')
+            {
+                out.push(expand(p.trim()));
             }
         }
     }

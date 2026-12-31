@@ -212,12 +212,7 @@ fn accent_name(c: Rgb) -> Option<&'static str> {
         (305.0, "purple"),
         (350.0, "pink"),
     ];
-    table
-        .iter()
-        .min_by(|a, b| {
-            crate::color::hue_diff(a.0, l.h).abs().partial_cmp(&crate::color::hue_diff(b.0, l.h).abs()).unwrap()
-        })
-        .map(|x| x.1)
+    table.iter().min_by(|a, b| crate::color::hue_diff(a.0, l.h).abs().total_cmp(&crate::color::hue_diff(b.0, l.h).abs())).map(|x| x.1)
 }
 
 fn rgba(c: Rgb, a: f32) -> String {

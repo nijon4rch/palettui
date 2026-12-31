@@ -2,6 +2,7 @@
 
 mod preview;
 
+use crate::backup::Baseline;
 use crate::color::Rgb;
 use crate::config::Config;
 use crate::monet::{self, MonetOptions, Source, Style as MStyle};
@@ -14,7 +15,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap};
 use ratatui::{DefaultTerminal, Frame};
-use std::sync::mpsc::{Receiver, channel};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,9 +78,13 @@ pub struct App {
     edited: bool,
     gen_idx: usize,
     edit_idx: usize,
-    pal_names: Vec<String>,
+    /// Saved palettes (`None` = unreadable file); reloaded by `refresh_palettes`.
+    palettes: Vec<(String, Option<Palette>)>,
     pal_state: ListState,
-    pal_preview: Option<Palette>,
+    /// The palette that is applied to the system.
+    applied: Option<Palette>,
+    /// Current wallpaper; finding it scans /proc, so it is not looked up while drawing.
+    wallpaper: Option<PathBuf>,
     target_idx: usize,
     input: Option<Input>,
     confirm: Option<Confirm>,
@@ -86,6 +92,8 @@ pub struct App {
     status: String,
     busy: Option<Receiver<Msg>>,
     spinner: usize,
+    /// Quit as soon as the running background job is done.
+    quit_pending: bool,
     quit: bool,
 }
 
@@ -116,9 +124,10 @@ impl App {
             edited: false,
             gen_idx: 0,
             edit_idx: 0,
-            pal_names: vec![],
+            palettes: vec![],
             pal_state: ListState::default(),
-            pal_preview: None,
+            applied: None,
+            wallpaper: None,
             target_idx: 0,
             input: None,
             confirm: None,
@@ -126,6 +135,7 @@ impl App {
             status: "Loaded current palette. ←/→ change values, a = apply, ? = help".into(),
             busy: None,
             spinner: 0,
+            quit_pending: false,
             quit: false,
         };
         app.refresh_seeds();
@@ -136,12 +146,11 @@ impl App {
     fn main_loop(&mut self, term: &mut DefaultTerminal) -> Result<()> {
         while !self.quit {
             term.draw(|f| self.draw(f))?;
-            if event::poll(Duration::from_millis(if self.busy.is_some() { 80 } else { 500 }))? {
-                if let Event::Key(k) = event::read()?
-                    && k.kind != KeyEventKind::Release
-                {
-                    self.on_key(k);
-                }
+            if event::poll(Duration::from_millis(if self.busy.is_some() { 80 } else { 500 }))?
+                && let Event::Key(k) = event::read()?
+                && k.kind != KeyEventKind::Release
+            {
+                self.on_key(k);
             }
             self.poll_busy();
         }
@@ -151,8 +160,15 @@ impl App {
     fn poll_busy(&mut self) {
         let Some(rx) = &self.busy else { return };
         self.spinner += 1;
-        if let Ok(m) = rx.try_recv() {
+        let msg = match rx.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Msg::Error("the background job crashed".into())),
+            Ok(m) => Some(m),
+        };
+        if let Some(m) = msg {
             self.busy = None;
+            self.quit = self.quit_pending;
+            self.refresh_palettes();
             match m {
                 Msg::Applied(lines, ms) => {
                     let failed = lines.iter().filter(|l| !l.1).count();
@@ -172,6 +188,9 @@ impl App {
     // ---------------- state changes ----------------
 
     fn refresh_seeds(&mut self) {
+        if self.opts.source == Source::Wallpaper {
+            self.wallpaper = monet::source_image(&Source::Wallpaper);
+        }
         match monet::seeds(&self.opts.source) {
             Ok(s) => {
                 self.seeds = s;
@@ -202,17 +221,44 @@ impl App {
     }
 
     fn refresh_palettes(&mut self) {
-        let mut v = vec!["original".to_string()];
-        v.extend(palette::list_palettes().into_iter().filter(|n| n != "original"));
-        self.pal_names = v;
-        if self.pal_state.selected().is_none_or(|i| i >= self.pal_names.len()) {
+        let saved = palette::list_palettes().into_iter().filter(|n| n != "original");
+        self.palettes = std::iter::once("original".to_string())
+            .chain(saved)
+            .map(|n| {
+                let p = palette::resolve(&n).ok();
+                (n, p)
+            })
+            .collect();
+        self.applied = targets::current_palette();
+        if self.pal_state.selected().is_none_or(|i| i >= self.palettes.len()) {
             self.pal_state.select(Some(0));
         }
-        self.pal_preview = self.pal_state.selected().and_then(|i| palette::resolve(&self.pal_names[i]).ok());
+    }
+
+    fn selected_palette(&self) -> Option<&(String, Option<Palette>)> {
+        self.palettes.get(self.pal_state.selected()?)
+    }
+
+    /// Never exit in the middle of writing theme files.
+    fn request_quit(&mut self) {
+        if self.busy.is_some() {
+            self.quit_pending = true;
+            self.status = "Finishing up before quitting… (Ctrl+C again to force)".into();
+        } else {
+            self.quit = true;
+        }
+    }
+
+    /// Only one job may touch the theme files at a time.
+    fn is_busy(&mut self) -> bool {
+        if self.busy.is_some() {
+            self.status = "Still working — try again in a moment".into();
+        }
+        self.busy.is_some()
     }
 
     fn start_apply(&mut self) {
-        if self.busy.is_some() {
+        if self.is_busy() {
             return;
         }
         let (tx, rx) = channel();
@@ -244,6 +290,9 @@ impl App {
     }
 
     fn run_bg(&mut self, f: impl FnOnce() -> Result<String> + Send + 'static) {
+        if self.is_busy() {
+            return;
+        }
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let _ = tx.send(match f() {
@@ -258,6 +307,12 @@ impl App {
     // ---------------- input ----------------
 
     fn on_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && k.code == KeyCode::Char('c') {
+            self.quit |= self.quit_pending;
+            self.request_quit();
+            return;
+        }
         if let Some(inp) = &mut self.input {
             match k.code {
                 KeyCode::Esc => self.input = None,
@@ -268,7 +323,7 @@ impl App {
                 KeyCode::Backspace => {
                     inp.buf.pop();
                 }
-                KeyCode::Char(c) => inp.buf.push(c),
+                KeyCode::Char(c) if !ctrl => inp.buf.push(c),
                 _ => {}
             }
             return;
@@ -283,19 +338,16 @@ impl App {
             }
             return;
         }
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
-            KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
-            KeyCode::Char('c') if ctrl => self.quit = true,
-            KeyCode::Tab => self.switch_tab(1),
-            KeyCode::BackTab => self.switch_tab(TABS.len() - 1),
-            KeyCode::Char(d @ '1'..='4') => self.tab = TABS[(d as u8 - b'1') as usize],
+            KeyCode::Char('q') | KeyCode::Esc => self.request_quit(),
+            KeyCode::Tab => self.cycle_tab(1),
+            KeyCode::BackTab => self.cycle_tab(TABS.len() - 1),
+            KeyCode::Char(d @ '1'..='4') => self.open_tab(TABS[(d as u8 - b'1') as usize]),
             KeyCode::Char('a') => self.start_apply(),
             KeyCode::Char('r') if self.tab != Tab::Targets => {
                 let (seed, o) = monet::random_options();
                 self.opts = o;
                 self.refresh_seeds();
-                self.seeds = vec![seed];
                 self.work = monet::from_seed(seed, &self.opts);
                 self.edited = false;
                 self.status = format!("Random palette from {seed} ({})", self.opts.style.name());
@@ -304,7 +356,8 @@ impl App {
                 self.input = Some(Input { kind: InputKind::SaveName, prompt: "Save palette as".into(), buf: self.work.name.clone() });
             }
             KeyCode::Char('?') => {
-                self.status = "Tab/1-4 tabs · ↑↓ select · ←→ adjust (Shift = bigger) · Enter edit · r random · s save · a apply · q quit".into()
+                self.status =
+                    "Tab/1-4 tabs · ↑↓ select · ←→ adjust (Shift = bigger) · Enter edit · r random · s save · a apply · q quit".into()
             }
             _ => match self.tab {
                 Tab::Generate => self.key_generate(k),
@@ -315,10 +368,14 @@ impl App {
         }
     }
 
-    fn switch_tab(&mut self, by: usize) {
+    fn cycle_tab(&mut self, by: usize) {
         let i = TABS.iter().position(|t| *t == self.tab).unwrap();
-        self.tab = TABS[(i + by) % TABS.len()];
-        if self.tab == Tab::Palettes {
+        self.open_tab(TABS[(i + by) % TABS.len()]);
+    }
+
+    fn open_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        if tab == Tab::Palettes {
             self.refresh_palettes();
         }
     }
@@ -344,8 +401,8 @@ impl App {
                 None => self.status = format!("Not a color: {v}"),
             },
             InputKind::SaveName => {
-                if v.is_empty() || v == "original" || v.contains('/') {
-                    self.status = "Invalid name".into();
+                if let Err(e) = palette::validate_name(&v) {
+                    self.status = format!("Not saved: {e}");
                     return;
                 }
                 self.work.name = v.clone();
@@ -361,22 +418,22 @@ impl App {
     fn do_confirm(&mut self, c: Confirm) {
         match c {
             Confirm::RestoreBaseline => self.run_bg(|| {
-                let m = crate::backup::restore(None)?;
-                let _ = std::fs::remove_file(crate::paths::config_dir().join("current.toml"));
-                Ok(format!("Restored original setup (backup {})", m.id))
+                let (m, previous) = crate::backup::restore(None)?;
+                Ok(format!("Restored original setup (backup {}); previous state saved as {}", m.id, previous.id))
             }),
             Confirm::Backup => {
                 let cfg = self.cfg.clone();
                 self.run_bg(move || {
-                    let m = crate::backup::create(&cfg, "manual (tui)", false)?;
+                    let m = crate::backup::create(&cfg, "manual (tui)", Baseline::IfMissing)?;
                     Ok(format!("Backup {} created ({} paths)", m.id, m.paths.len()))
                 })
             }
             Confirm::DeletePalette => {
-                if let Some(i) = self.pal_state.selected() {
-                    let n = &self.pal_names[i];
-                    let _ = std::fs::remove_file(palette::palette_path(n));
-                    self.status = format!("Deleted '{n}'");
+                if let Some((n, _)) = self.selected_palette() {
+                    self.status = match std::fs::remove_file(palette::palette_path(n)) {
+                        Ok(()) => format!("Deleted '{n}'"),
+                        Err(e) => format!("Deleting '{n}' failed: {e}"),
+                    };
                     self.refresh_palettes();
                 }
             }
@@ -428,10 +485,10 @@ impl App {
                     Source::Color(_) => 2,
                     Source::Background(_) => 3,
                 };
-                let next = (cur as i32 + dir as i32).rem_euclid(4);
+                let next = (cur + dir as i32).rem_euclid(4);
                 let accent = self.work[Role::Accent].hex();
                 let bg = self.work[Role::Bg].hex();
-                let img = monet::source_image(&Source::Wallpaper).map(|p| p.display().to_string()).unwrap_or_default();
+                let img = self.wallpaper.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                 o.source = match next {
                     0 => Source::Wallpaper,
                     1 => Source::Image(img),
@@ -505,31 +562,33 @@ impl App {
     }
 
     fn key_palettes(&mut self, k: KeyEvent) {
-        let n = self.pal_names.len().max(1);
+        let n = self.palettes.len().max(1);
         let i = self.pal_state.selected().unwrap_or(0);
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.pal_state.select(Some((i + n - 1) % n)),
             KeyCode::Down | KeyCode::Char('j') => self.pal_state.select(Some((i + 1) % n)),
             KeyCode::Enter => {
-                if let Some(p) = &self.pal_preview {
-                    self.work = p.clone();
-                    if let Some(g) = &p.generator {
-                        self.opts = g.clone();
-                        self.refresh_seeds();
-                    }
-                    self.edited = false;
-                    self.status = format!("Loaded '{}' — press a to apply", self.pal_names[i]);
+                let Some((name, loaded)) = self.selected_palette() else { return };
+                let Some(p) = loaded.clone() else {
+                    self.status = format!("'{name}' cannot be read");
+                    return;
+                };
+                self.status = format!("Loaded '{name}' — press a to apply");
+                if let Some(g) = &p.generator {
+                    self.opts = g.clone();
+                    self.refresh_seeds();
                 }
-                return;
+                self.work = p;
+                self.edited = false;
             }
-            KeyCode::Char('d') | KeyCode::Delete if self.pal_names.get(i).is_some_and(|n| n != "original") => {
-                self.confirm = Some(Confirm::DeletePalette);
-                self.status = format!("Delete palette '{}'? (y/n)", self.pal_names[i]);
-                return;
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if let Some((name, _)) = self.selected_palette().filter(|(n, _)| n != "original") {
+                    self.status = format!("Delete palette '{name}'? (y/n)");
+                    self.confirm = Some(Confirm::DeletePalette);
+                }
             }
-            _ => return,
+            _ => {}
         }
-        self.pal_preview = self.pal_state.selected().and_then(|i| palette::resolve(&self.pal_names[i]).ok());
     }
 
     fn key_targets(&mut self, k: KeyEvent) {
@@ -561,9 +620,11 @@ impl App {
 
     fn draw(&mut self, f: &mut Frame) {
         let p = match self.tab {
-            Tab::Palettes => self.pal_preview.clone().unwrap_or_else(|| self.work.clone()),
-            _ => self.work.clone(),
-        };
+            Tab::Palettes => self.selected_palette().and_then(|(_, p)| p.as_ref()),
+            _ => None,
+        }
+        .unwrap_or(&self.work)
+        .clone();
         let ui = UiColors::from(&p);
         f.render_widget(Block::new().style(Style::new().bg(ui.bg).fg(ui.fg)), f.area());
 
@@ -603,7 +664,8 @@ impl App {
 
         if let Some(inp) = &self.input {
             let w = 60.min(f.area().width.saturating_sub(4));
-            let area = Rect { x: (f.area().width - w) / 2, y: f.area().height / 2 - 2, width: w, height: 3 };
+            let area = Rect { x: (f.area().width - w) / 2, y: (f.area().height / 2).saturating_sub(2), width: w, height: 3 };
+            let area = area.intersection(f.area());
             f.render_widget(Clear, area);
             let b = ui.block(&inp.prompt).border_style(Style::new().fg(ui.accent));
             f.render_widget(Paragraph::new(format!("{}▏", inp.buf)).block(b).style(Style::new().bg(ui.surface).fg(ui.fg_bright)), area);
@@ -619,7 +681,7 @@ impl App {
             Source::Background(_) => "Background color",
         };
         let value = match &o.source {
-            Source::Wallpaper => monet::source_image(&o.source).map(|p| crate::config::tilde(&p)).unwrap_or_else(|| "(not found)".into()),
+            Source::Wallpaper => self.wallpaper.as_ref().map_or_else(|| "(not found)".into(), |p| crate::config::tilde(p)),
             Source::Image(p) => p.clone(),
             Source::Color(c) | Source::Background(c) => c.clone(),
         };
@@ -691,19 +753,21 @@ impl App {
             })
             .collect();
         let mut state = ListState::default().with_selected(Some(self.edit_idx));
-        let title = format!("Edit {} ({})", if self.work.name.is_empty() { "unsaved" } else { &self.work.name }, if self.work.dark { "dark" } else { "light" });
+        let title = format!(
+            "Edit {} ({})",
+            if self.work.name.is_empty() { "unsaved" } else { &self.work.name },
+            if self.work.dark { "dark" } else { "light" }
+        );
         f.render_stateful_widget(List::new(items).block(ui.block(&title)), area, &mut state);
     }
 
     fn draw_palettes(&mut self, f: &mut Frame, area: Rect, ui: &UiColors) {
-        let current = targets::current_palette();
         let items: Vec<ListItem> = self
-            .pal_names
+            .palettes
             .iter()
-            .map(|n| {
-                let p = palette::resolve(n).ok();
+            .map(|(n, p)| {
                 let mut spans = vec![];
-                let applied = p.as_ref().zip(current.as_ref()).is_some_and(|(a, b)| a.roles == b.roles && a.ansi == b.ansi);
+                let applied = p.as_ref().zip(self.applied.as_ref()).is_some_and(|(a, b)| a.same_colors(b));
                 spans.push(Span::styled(if applied { " ● " } else { "   " }, Style::new().fg(ui.accent)));
                 spans.push(Span::raw(format!("{n:<18}")));
                 if let Some(p) = p {
@@ -807,6 +871,55 @@ mod tests {
 
     fn key(app: &mut App, c: KeyCode) {
         app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn dialog_fits_any_terminal_size() {
+        let mut app = App::new(Config::default());
+        app.input = Some(Input { kind: InputKind::EditHex, prompt: "x".into(), buf: "#fff".into() });
+        for (w, h) in [(1, 1), (3, 2), (10, 3), (200, 5)] {
+            ratatui::Terminal::new(TestBackend::new(w, h)).unwrap().draw(|f| app.draw(f)).unwrap();
+        }
+    }
+
+    #[test]
+    fn background_job_blocks_other_jobs_and_quitting() {
+        let mut app = App::new(Config::default());
+        let (tx, rx) = channel();
+        app.busy = Some(rx);
+        app.run_bg(|| panic!("must not start while another job is running"));
+        key(&mut app, KeyCode::Char('a'));
+        key(&mut app, KeyCode::Char('q'));
+        app.poll_busy();
+        assert!(!app.quit && app.quit_pending);
+        tx.send(Msg::Info("done".into())).unwrap();
+        app.poll_busy();
+        assert!(app.quit);
+    }
+
+    #[test]
+    fn crashed_job_does_not_hang_the_ui() {
+        let mut app = App::new(Config::default());
+        app.busy = Some(channel().1);
+        app.poll_busy();
+        assert!(app.busy.is_none() && app.status.starts_with("Error"));
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_a_dialog() {
+        let mut app = App::new(Config::default());
+        key(&mut app, KeyCode::Char('s'));
+        assert!(app.input.is_some());
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.quit);
+    }
+
+    #[test]
+    fn invalid_hex_is_reported() {
+        let mut app = App::new(Config::default());
+        let before = app.work.clone();
+        app.submit_input(InputKind::EditHex, "é€".into());
+        assert!(app.status.starts_with("Not a color") && app.work == before);
     }
 
     #[test]

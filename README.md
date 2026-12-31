@@ -25,7 +25,8 @@ themechanger random --apply
 themechanger apply pic --skip telegram        # apply a saved palette
 themechanger set pic accent=#ff0080 bg=#100010 --apply
 themechanger show | list | seeds | targets
-themechanger restore                          # back to your original pink setup
+themechanger restore                          # back to your original setup
+themechanger restore <id>                     # any other backup (see `themechanger backups`)
 ```
 
 Styles: `tonal-spot vibrant expressive fidelity content rainbow fruit-salad neutral monochrome`.
@@ -49,6 +50,10 @@ Qt ARGB) is matched to the nearest role of the original palette in OKLab, and it
 from that role is carried over to the new palette. Applying the original palette
 reproduces your files byte for byte.
 
+`restore` swaps whole directories back and removes files that did not exist when the backup
+was made. The state it replaces is saved as a new backup first, and its id is printed, so a
+restore can itself be undone.
+
 - GTK → new theme `ThemeChanger` in `~/.local/share/themes` and `~/.themes`, plus real
   copies in `~/.config/gtk-4.0` and libadwaita color variables. Running apps reload.
 - Kvantum → new theme `ThemeChanger`, with its text colors aligned to GTK
@@ -60,5 +65,19 @@ reproduces your files byte for byte.
 Configuration: `~/.config/themechanger/config.toml` (auto-detected; `themechanger detect`
 re-detects it). Palettes: `~/.config/themechanger/palettes/*.toml`.
 
-The Telegram color template comes from [walogram](https://codeberg.org/thirtysixpw/walogram)
+## Development
+
+```sh
+cargo test                    # unit tests + end-to-end tests in a throwaway $HOME
+cargo clippy --all-targets
+cargo fmt --check
+```
+
+`themes/` holds sample output (the `pink01` palette) for each target.
+
+## Credits
+
+The sample GTK theme is a recolored [Graphite](https://github.com/vinceliuice/Graphite-gtk-theme)
+(GPL-3.0), and the sample Discord theme builds on CapnKitten's
+[Material-Discord](https://github.com/CapnKitten). The Telegram color template comes from [walogram](https://codeberg.org/thirtysixpw/walogram)
 (MIT, see `assets/telegram/LICENSE.walogram`).

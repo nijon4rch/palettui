@@ -11,6 +11,7 @@ mod util;
 mod wallpaper;
 
 use anyhow::{Context, Result, bail};
+use backup::Baseline;
 use clap::{Args, Parser, Subcommand};
 use color::Rgb;
 use config::Config;
@@ -161,9 +162,16 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let cli = Cli::parse();
-    let mut cfg = Config::load_or_detect()?;
-    match cli.cmd.unwrap_or(Cmd::Tui) {
+    let cmd = Cli::parse().cmd.unwrap_or(Cmd::Tui);
+    if let Cmd::Detect = cmd {
+        // must also work when the existing config is missing or broken
+        let cfg = Config::detect(Config::load().ok().as_ref());
+        cfg.save()?;
+        println!("{}", toml::to_string_pretty(&cfg)?);
+        return Ok(());
+    }
+    let cfg = Config::load_or_detect()?;
+    match cmd {
         Cmd::Tui => tui::run(cfg)?,
         Cmd::Generate { generator, out } => {
             let opts = gen_options(&generator)?;
@@ -186,23 +194,28 @@ fn run() -> Result<()> {
             let cur = targets::current_palette();
             for n in std::iter::once("original".to_string()).chain(palette::list_palettes().into_iter().filter(|n| n != "original")) {
                 if let Ok(p) = palette::resolve(&n) {
-                    let mark = if cur.as_ref().is_some_and(|c| c.roles == p.roles && c.ansi == p.ansi) { "*" } else { " " };
+                    let mark = if cur.as_ref().is_some_and(|c| c.same_colors(&p)) { "*" } else { " " };
                     println!("{mark} {:<20} {}", n, swatch_line(&p));
                 }
             }
         }
         Cmd::Set { palette, assignments, apply: do_apply } => {
+            let is_file = palette.ends_with(".toml");
+            if !is_file {
+                palette::validate_name(&palette)?;
+            }
             let mut p = palette::resolve(&palette)?;
             for a in &assignments {
                 let (k, v) = a.split_once('=').with_context(|| format!("expected key=#hex, got '{a}'"))?;
                 let c = Rgb::parse(v).with_context(|| format!("bad color '{v}'"))?;
                 p.set(k.trim(), c)?;
             }
-            if palette == "original" {
-                bail!("'original' is the anchor palette; save a copy under another name first");
-            }
-            p.name = palette.clone();
-            let path = if palette.ends_with(".toml") { std::path::PathBuf::from(&palette) } else { palette::palette_path(&palette) };
+            let path = if is_file {
+                std::path::PathBuf::from(&palette)
+            } else {
+                p.name = palette.clone();
+                palette::palette_path(&palette)
+            };
             p.save(&path)?;
             print_palette(&p);
             if do_apply {
@@ -223,11 +236,17 @@ fn run() -> Result<()> {
         }
         Cmd::Backup { note, baseline, extend } => {
             if extend {
-                let added = backup::extend_baseline(&cfg)?;
+                let added = backup::extend_baseline(&cfg, true)?;
                 println!("added to baseline: {}", if added.is_empty() { "nothing new".into() } else { added.join(", ") });
             } else {
-                let m = backup::create(&cfg, &note, baseline)?;
-                println!("backup {} ({} paths){}", m.id, m.paths.len(), if backup::baseline_id().as_deref() == Some(&m.id) { " [baseline]" } else { "" });
+                let mode = if baseline { Baseline::Replace } else { Baseline::IfMissing };
+                let m = backup::create(&cfg, &note, mode)?;
+                println!(
+                    "backup {} ({} paths){}",
+                    m.id,
+                    m.paths.len(),
+                    if backup::baseline_id().as_deref() == Some(&m.id) { " [baseline]" } else { "" }
+                );
                 for p in &m.paths {
                     println!("  {p}");
                 }
@@ -241,9 +260,9 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Restore { id } => {
-            let m = backup::restore(id.as_deref())?;
+            let (m, previous) = backup::restore(id.as_deref())?;
             println!("restored backup {} ({} paths)", m.id, m.paths.len());
-            let _ = std::fs::remove_file(paths::config_dir().join("current.toml"));
+            println!("the previous state was saved as {}", previous.id);
         }
         Cmd::Targets => {
             println!("baseline: {}", backup::baseline_id().unwrap_or_else(|| "none (created on first apply)".into()));
@@ -252,11 +271,7 @@ fn run() -> Result<()> {
             }
             println!("config: {}", config::config_path().display());
         }
-        Cmd::Detect => {
-            cfg = Config::detect();
-            cfg.save()?;
-            println!("{}", toml::to_string_pretty(&cfg)?);
-        }
+        Cmd::Detect => unreachable!("handled above"),
     }
     Ok(())
 }
@@ -286,6 +301,7 @@ fn gen_options(g: &GenArgs) -> Result<MonetOptions> {
 
 fn finish(cfg: &Config, mut p: Palette, out: &OutArgs) -> Result<()> {
     if let Some(n) = &out.save {
+        palette::validate_name(n)?;
         p.name = n.clone();
         p.save(&palette::palette_path(n))?;
         println!("saved {}", palette::palette_path(n).display());
@@ -297,7 +313,7 @@ fn finish(cfg: &Config, mut p: Palette, out: &OutArgs) -> Result<()> {
     Ok(())
 }
 
-pub fn apply(cfg: &Config, p: &Palette, only: &[Target]) -> Result<()> {
+fn apply(cfg: &Config, p: &Palette, only: &[Target]) -> Result<()> {
     let start = std::time::Instant::now();
     if only.is_empty() {
         bail!("no targets selected");
@@ -328,7 +344,7 @@ fn swatch_line(p: &Palette) -> String {
     [Role::Bg, Role::Surface, Role::Fg, Role::Accent, Role::AccentBright, Role::Secondary, Role::Tertiary]
         .iter()
         .map(|r| format!("\x1b[48;2;{};{};{}m  \x1b[0m", p[*r].r, p[*r].g, p[*r].b))
-        .collect::<String>()
+        .collect()
 }
 
 fn print_palette(p: &Palette) {
@@ -336,18 +352,7 @@ fn print_palette(p: &Palette) {
     for r in Role::ALL {
         let c = p[*r];
         let bg = p[Role::Bg];
-        println!(
-            "  {} \x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m {:<16}\x1b[0m {}",
-            block(c),
-            c.r,
-            c.g,
-            c.b,
-            bg.r,
-            bg.g,
-            bg.b,
-            r.name(),
-            c
-        );
+        println!("  {} \x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m {:<16}\x1b[0m {}", block(c), c.r, c.g, c.b, bg.r, bg.g, bg.b, r.name(), c);
     }
     let line = |range: std::ops::Range<usize>| range.map(|i| block(p.ansi[i])).collect::<String>();
     println!("  terminal {}\n           {}", line(0..8), line(8..16));

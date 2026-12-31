@@ -9,6 +9,7 @@ use crate::color::{Oklab, Oklch, Rgb, hue_diff};
 use crate::palette::{Palette, Role};
 use regex::Regex;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 const THRESHOLD: f32 = 0.14;
@@ -160,7 +161,7 @@ fn fmt_num(v: f32) -> String {
     if (r - r.round()).abs() < 1e-4 { format!("{}", r.round() as i64) } else { format!("{r:.1}") }
 }
 
-fn parse_num(s: &str) -> Option<(f32, bool)> {
+fn parse_num(s: &str) -> Option<Num> {
     let s = s.trim();
     let (s, pct) = match s.strip_suffix('%') {
         Some(x) => (x, true),
@@ -169,8 +170,11 @@ fn parse_num(s: &str) -> Option<(f32, bool)> {
     s.trim().parse::<f32>().ok().map(|v| (v, pct))
 }
 
+/// A number and whether it was a percentage.
+type Num = (f32, bool);
+
 /// Parse args of rgb()/hsl(): returns ([c1,c2,c3], separator, tail after the third component)
-fn split_args(args: &str) -> Option<([(f32, bool); 3], String, String)> {
+fn split_args(args: &str) -> Option<([Num; 3], String, String)> {
     if args.contains(',') {
         let parts: Vec<&str> = args.splitn(4, ',').collect();
         if parts.len() < 3 {
@@ -178,11 +182,7 @@ fn split_args(args: &str) -> Option<([(f32, bool); 3], String, String)> {
         }
         let ws = parts[1].len() - parts[1].trim_start().len();
         let sep = format!(",{}", &parts[1][..ws]);
-        let tail = if parts.len() == 4 {
-            format!(",{}", parts[3])
-        } else {
-            parts[2][parts[2].trim_end().len()..].to_string()
-        };
+        let tail = if parts.len() == 4 { format!(",{}", parts[3]) } else { parts[2][parts[2].trim_end().len()..].to_string() };
         Some(([parse_num(parts[0])?, parse_num(parts[1])?, parse_num(parts[2])?], sep, tail))
     } else {
         let (main, alpha) = match args.find('/') {
@@ -205,10 +205,8 @@ fn color_fn(s: &str, i: usize, m: &Mapper) -> Option<(usize, Option<String>)> {
         return None;
     }
     let rest = &s[i..];
-    let name_len = ["rgba(", "rgb(", "hsla(", "hsl("]
-        .iter()
-        .find(|p| rest.len() >= p.len() && rest[..p.len()].eq_ignore_ascii_case(p))?
-        .len();
+    let name_len =
+        ["rgba(", "rgb(", "hsla(", "hsl("].iter().find(|p| rest.get(..p.len()).is_some_and(|r| r.eq_ignore_ascii_case(p)))?.len();
     let name = &rest[..name_len - 1];
     let close = rest[name_len..].find(')')? + name_len;
     let args = &rest[name_len..close];
@@ -295,6 +293,19 @@ fn scan_generic(text: &str, syn: Syntax, m: &Mapper, out: &mut String) -> usize 
     changed
 }
 
+/// Index just past the CSS string starting at `i` (which must be a quote), honoring `\\` escapes.
+fn string_end(b: &[u8], i: usize) -> usize {
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            c if c == b[i] => return j + 1,
+            _ => j += 1,
+        }
+    }
+    b.len()
+}
+
 fn scan_css(text: &str, m: &Mapper, out: &mut String) -> usize {
     let b = text.as_bytes();
     let mut last = 0;
@@ -327,8 +338,7 @@ fn scan_css(text: &str, m: &Mapper, out: &mut String) -> usize {
                 continue;
             }
             b'"' | b'\'' => {
-                let end = text[i + 1..].find(ch as char).map(|k| i + 1 + k + 1).unwrap_or(b.len());
-                i = end;
+                i = string_end(b, i);
                 continue;
             }
             b'{' => {
@@ -394,43 +404,64 @@ fn scan_css(text: &str, m: &Mapper, out: &mut String) -> usize {
 static HUE_GROUP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"--([A-Za-z0-9_-]+?)-(hue|saturation|lightness)(\s*:\s*)(\d+(?:\.\d+)?)(%?)").unwrap());
 
+/// One `--name-hue|saturation|lightness: value` declaration.
+struct HueDecl<'a> {
+    /// Rule block it belongs to (number of `{` before it).
+    block: usize,
+    name: &'a str,
+    /// 0 = hue, 1 = saturation, 2 = lightness
+    part: usize,
+    value: f32,
+    range: Range<usize>,
+}
+
 /// `--accent-hue: 342; --accent-saturation: 100%; --accent-lightness: 71%;` groups.
+///
+/// Groups are resolved per rule block, so `.dark {…}` and `.light {…}` may define the same name
+/// differently. A block that overrides only some components inherits the others from the first
+/// definition in the file.
 fn hue_groups(text: &str, m: &Mapper) -> (String, usize) {
-    let mut groups: HashMap<&str, [Option<f32>; 3]> = HashMap::new();
+    let mut decls: Vec<HueDecl> = Vec::new();
+    let (mut block, mut scanned) = (0, 0);
     for c in HUE_GROUP.captures_iter(text) {
-        let idx = match &c[2] {
+        let (name, value) = (c.get(1).unwrap(), c.get(4).unwrap());
+        block += text[scanned..name.start()].bytes().filter(|&b| b == b'{').count();
+        scanned = name.start();
+        let part = match &c[2] {
             "hue" => 0,
             "saturation" => 1,
             _ => 2,
         };
-        let v: f32 = c[4].parse().unwrap_or(0.0);
-        groups.entry(c.get(1).unwrap().as_str()).or_default()[idx] = Some(v);
+        let Ok(v) = value.as_str().parse() else { continue };
+        decls.push(HueDecl { block, name: name.as_str(), part, value: v, range: value.range() });
     }
-    let mut new: HashMap<String, (f32, f32, f32)> = HashMap::new();
-    for (k, v) in &groups {
-        if let [Some(h), Some(s), Some(l)] = *v
-            && let Some(c) = m.map(Rgb::from_hsl(h, s / 100.0, l / 100.0))
-        {
-            let (h, s, l) = c.hsl();
-            new.insert(k.to_string(), (h, s * 100.0, l * 100.0));
+
+    let mut first: HashMap<&str, [Option<f32>; 3]> = HashMap::new();
+    let mut blocks: HashMap<(usize, &str), [Option<f32>; 3]> = HashMap::new();
+    for d in &decls {
+        first.entry(d.name).or_default()[d.part].get_or_insert(d.value);
+        blocks.entry((d.block, d.name)).or_default()[d.part] = Some(d.value);
+    }
+    let new: HashMap<(usize, &str), [f32; 3]> = blocks
+        .into_iter()
+        .filter_map(|(key, own)| {
+            let part = |i: usize| own[i].or(first[key.1][i]);
+            let (h, s, l) = m.map(Rgb::from_hsl(part(0)?, part(1)? / 100.0, part(2)? / 100.0))?.hsl();
+            Some((key, [h, s * 100.0, l * 100.0]))
+        })
+        .collect();
+
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for d in &decls {
+        if let Some(v) = new.get(&(d.block, d.name)) {
+            out.push_str(&text[last..d.range.start]);
+            out.push_str(&fmt_num(v[d.part]));
+            last = d.range.end;
         }
     }
-    if new.is_empty() {
-        return (text.to_string(), 0);
-    }
-    let n = new.len();
-    let s = HUE_GROUP.replace_all(text, |c: &regex::Captures| match new.get(&c[1]) {
-        Some(&(h, s, l)) => {
-            let v = match &c[2] {
-                "hue" => h,
-                "saturation" => s,
-                _ => l,
-            };
-            format!("--{}-{}{}{}{}", &c[1], &c[2], &c[3], fmt_num(v), &c[5])
-        }
-        None => c[0].to_string(),
-    });
-    (s.into_owned(), n)
+    out.push_str(&text[last..]);
+    (out, new.len())
 }
 
 /// Recolor a PNG. Returns `None` if no pixel changed (or it isn't decodable).
@@ -505,6 +536,46 @@ mod tests {
         assert!(!out.contains("342, 100%, 70.6%"), "{out}");
         assert!(!out.contains("--a-hue: 342;"), "{out}");
         assert!(n >= 7, "{n}\n{out}");
+    }
+
+    #[test]
+    fn css_survives_non_ascii_values() {
+        let m = Mapper::new(&Palette::original_pink(), &blue());
+        let css = ".a { font-family: h日本, ré€; color: #ff6996; }";
+        let (out, n) = recolor(css, Syntax::Css, &m);
+        assert!(out.starts_with(".a { font-family: h日本, ré€; color: #"), "{out}");
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn css_strings_with_escaped_quotes() {
+        let m = Mapper::new(&Palette::original_pink(), &blue());
+        let css = r##".a { content: "\" #ff6996"; color: #ff6996; }"##;
+        let (out, n) = recolor(css, Syntax::Css, &m);
+        assert!(out.starts_with(r##".a { content: "\" #ff6996"; color: #"##), "{out}");
+        assert_eq!(n, 1);
+        // unterminated string ending in a backslash
+        recolor(".a { content: \"abc\\", Syntax::Css, &m);
+    }
+
+    #[test]
+    fn hue_groups_are_scoped_to_their_block() {
+        let m = Mapper::new(&Palette::original_pink(), &blue());
+        let dark = "--x-hue: 332; --x-saturation: 100%; --x-lightness: 6.3%;";
+        let light = "--x-hue: 342; --x-saturation: 100%; --x-lightness: 70.6%;";
+        let alone = |g: &str| recolor(&format!(".t {{ {g} }}"), Syntax::Css, &m).0;
+        let (out, n) = recolor(&format!(".t {{ {dark} }}.t {{ {light} }}"), Syntax::Css, &m);
+        assert_eq!(out, alone(dark) + &alone(light));
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn partial_hue_group_inherits_missing_components() {
+        let m = Mapper::new(&Palette::original_pink(), &blue());
+        let base = "--x-hue: 342; --x-saturation: 100%; --x-lightness: 70.6%;";
+        let (out, _) = recolor(&format!(".a {{ {base} }}.b {{ --x-lightness: 6.3%; }}"), Syntax::Css, &m);
+        let want = m.map(Rgb::from_hsl(342.0, 1.0, 0.063)).unwrap().hsl().2 * 100.0;
+        assert!(out.ends_with(&format!(".b {{ --x-lightness: {}%; }}", fmt_num(want))), "{out}");
     }
 
     #[test]

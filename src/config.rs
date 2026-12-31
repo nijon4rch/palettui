@@ -2,7 +2,7 @@
 
 use crate::paths::{expand, home, xdg_config, xdg_data};
 use crate::util::Ini;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -102,7 +102,7 @@ impl Default for Config {
             baseline_palette: "original".into(),
             gtk: Gtk::default(),
             kvantum: Kvantum::default(),
-            flatpak: Flatpak { enabled: true, expose_gtk_config: true },
+            flatpak: Flatpak::default(),
             steam: Files::default(),
             telegram: Telegram::default(),
             discord: Files::default(),
@@ -160,27 +160,36 @@ pub fn config_path() -> PathBuf {
 }
 
 impl Config {
-    pub fn load_or_detect() -> Result<Config> {
+    pub fn load() -> Result<Config> {
         let p = config_path();
-        if p.exists() {
-            let s = std::fs::read_to_string(&p)?;
-            return Ok(toml::from_str(&s)?);
+        let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+        toml::from_str(&s).with_context(|| format!("parsing {}", p.display()))
+    }
+
+    pub fn load_or_detect() -> Result<Config> {
+        if config_path().exists() {
+            return Config::load();
         }
-        let c = Config::detect();
+        let c = Config::detect(None);
         c.save()?;
         Ok(c)
     }
 
     pub fn save(&self) -> Result<()> {
-        let p = config_path();
-        std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(p, toml::to_string_pretty(self)?)?;
+        crate::util::write_atomic(&config_path(), toml::to_string_pretty(self)?.as_bytes())?;
         Ok(())
     }
 
-    /// Inspect the running system to fill in what is themed and where.
-    pub fn detect() -> Config {
-        let mut c = Config::default();
+    /// Inspect the running system to fill in what is themed and where. Preferences and, once the
+    /// generated themes are active, the source theme names are carried over from `previous`.
+    pub fn detect(previous: Option<&Config>) -> Config {
+        let mut c = previous.cloned().unwrap_or_default();
+        c.kvantum.qtct_color_files.clear();
+        c.steam.files.clear();
+        c.telegram.flatpak_id.clear();
+        c.discord.files.clear();
+        c.nvim.files.clear();
+        c.nvim.reload_modules.clear();
         let cfg = xdg_config();
         let home = home();
 
@@ -234,12 +243,11 @@ impl Config {
 
         // Telegram
         let flatpaks = ["com.ayugram.desktop", "org.telegram.desktop", "io.github.kotatogram"];
-        let installed = |id: &str| {
-            xdg_data().join("flatpak/app").join(id).exists() || PathBuf::from("/var/lib/flatpak/app").join(id).exists()
-        };
-        let running_flatpak = crate::util::processes().iter().any(|(_, comm, argv)| {
-            comm == "bwrap" && argv.iter().any(|a| a.contains("ayugram") || a.contains("telegram"))
-        });
+        let installed =
+            |id: &str| xdg_data().join("flatpak/app").join(id).exists() || PathBuf::from("/var/lib/flatpak/app").join(id).exists();
+        let running_flatpak = crate::util::processes()
+            .iter()
+            .any(|(_, comm, argv)| comm == "bwrap" && argv.iter().any(|a| a.contains("ayugram") || a.contains("telegram")));
         let native = ["ayugram-desktop", "telegram-desktop", "kotatogram-desktop"].into_iter().find(|b| crate::util::which(b));
         if let Some(id) = flatpaks.iter().find(|id| installed(id)).filter(|_| running_flatpak || native.is_none()) {
             c.telegram.flatpak_id = id.to_string();
